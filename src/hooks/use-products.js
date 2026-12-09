@@ -5,13 +5,18 @@ import {
 } from "@tanstack/react-query";
 import { API_CATALOG_PATH, apiUrl } from "@/api/endpoints.js";
 import { indexCatalog, queryProducts } from "@/data/catalog-query";
+import { getRtdbUrl } from "@/lib/firebase";
 
 export function catalogQueryOptions() {
   return {
     queryKey: ["catalog"],
     staleTime: Infinity,
     queryFn: async () => {
-      const response = await fetch(apiUrl(API_CATALOG_PATH), {
+      const rtdbUrl = getRtdbUrl();
+      const url = rtdbUrl
+        ? `${rtdbUrl}/catalog.json`
+        : apiUrl(API_CATALOG_PATH);
+      const response = await fetch(url, {
         cache: "no-store",
       });
       if (!response.ok) {

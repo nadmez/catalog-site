@@ -214,6 +214,7 @@ function createTestQueryClient() {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -519,7 +520,8 @@ describe("src/hooks/use-catalog-search-params.js", () => {
 
 describe("src/hooks/use-products.js", () => {
   describe("catalogQueryOptions", () => {
-    it("configures queryKey ['catalog'] with staleTime: Infinity and returns an indexed catalog when fetch succeeds", async () => {
+    it("configures queryKey ['catalog'] with staleTime: Infinity and falls back to local catalog.json when RTDB URL is unset", async () => {
+      vi.stubEnv("VITE_FIREBASE_DATABASE_URL", "");
       const fixture = createFixtureCatalog();
       const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
         ok: true,
@@ -540,6 +542,32 @@ describe("src/hooks/use-products.js", () => {
       expect(indexed.productsBySlug).toBeInstanceOf(Map);
       expect(indexed.productsBySlug.size).toBe(6);
       expect(indexed.categoriesBySlug).toBeInstanceOf(Map);
+    });
+
+    it("fetches /catalog.json directly from Firebase RTDB when VITE_FIREBASE_DATABASE_URL is set while keeping React Query cache config untouched", async () => {
+      vi.stubEnv(
+        "VITE_FIREBASE_DATABASE_URL",
+        "https://demo-default-rtdb.europe-west1.firebasedatabase.app/"
+      );
+      const fixture = createFixtureCatalog();
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => fixture,
+      });
+
+      const options = catalogQueryOptions();
+      expect(options.queryKey).toEqual(["catalog"]);
+      expect(options.staleTime).toBe(Infinity);
+
+      const indexed = await options.queryFn();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://demo-default-rtdb.europe-west1.firebasedatabase.app/catalog.json",
+        { cache: "no-store" }
+      );
+      expect(indexed.productsBySlug).toBeInstanceOf(Map);
+      expect(indexed.productsBySlug.size).toBe(6);
     });
 
     it("throws an Error containing the HTTP status when fetch returns !response.ok", async () => {
