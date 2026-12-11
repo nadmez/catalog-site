@@ -8,6 +8,13 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/firebase", () => ({
+  auth: { currentUser: { getIdToken: async () => "test-token" } },
+  RTDB_URL: "https://test-rtdb.example",
+  getRtdbUrl: () => "https://test-rtdb.example",
+}));
+
 import AdminProductEditorPage from "@/pages/admin/AdminProductEditorPage";
 import { createSampleCatalog } from "@/data/sample-catalog";
 
@@ -60,16 +67,10 @@ function renderEditor(route) {
     </QueryClientProvider>
   );
 }
-function parsedCalls(fetchMock, method, urlPart) {
+function patchCatalogs(fetchMock) {
   return fetchMock.mock.calls
-    .filter(
-      ([url, opts]) =>
-        String(url).includes(urlPart) && (opts?.method || "GET") === method
-    )
-    .map(([url, opts]) => ({
-      url: String(url),
-      body: opts?.body ? JSON.parse(opts.body) : undefined,
-    }));
+    .filter(([, opts]) => opts?.method === "PATCH")
+    .map(([, opts]) => JSON.parse(opts.body).catalog);
 }
 function hasIcon(button) {
   return button.querySelector("svg") !== null;
@@ -343,10 +344,10 @@ describe("admin product editor page", () => {
     );
     fireEvent.click(screen.getByTestId("admin-product-save"));
     await waitFor(() => {
-      const puts = parsedCalls(fetchMock, "PUT", "/api/admin/products/");
-      expect(puts).toHaveLength(1);
-      expect(puts[0].url).toBe("http://localhost:4173/api/admin/products/102");
-      expect(puts[0].body.name).toBe("Minimalist Seri Ürün 02");
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(1);
+      const updated = patches[0].products.find((p) => p.id === 102);
+      expect(updated.name).toBe("Minimalist Seri Ürün 02");
     });
     expect(
       await screen.findByTestId("admin-product-message")
@@ -360,21 +361,18 @@ describe("admin product editor page", () => {
   });
 
   it("creates with POST then navigates to the created product page where a second save PUTs", async () => {
-    const catalog = createSampleCatalog();
-    const fetchMock = mockCatalog(catalog, async (url, options, method) => {
-      if (
-        method === "POST" &&
-        url === "http://localhost:4173/api/admin/products"
-      ) {
-        const body = JSON.parse(options.body);
-        catalog.products = [
-          ...catalog.products,
-          { ...body, id: 999, variants: body.variants || [] },
-        ];
-        return ok(catalog);
-      }
-      return null;
-    });
+    let currentCatalog = createSampleCatalog();
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (_url, options = {}) => {
+        const method = options.method || "GET";
+        if (method === "GET") return ok(currentCatalog);
+        if (method === "PATCH") {
+          currentCatalog = JSON.parse(options.body).catalog;
+          return ok({});
+        }
+        return ok(currentCatalog);
+      });
     renderEditor("/admin/urunler/yeni");
     await screen.findByTestId("admin-product-form");
     fireEvent.change(screen.getByTestId("admin-product-name"), {
@@ -382,13 +380,15 @@ describe("admin product editor page", () => {
     });
     fireEvent.click(screen.getByTestId("admin-product-save"));
     await waitFor(() => {
-      const posts = parsedCalls(fetchMock, "POST", "/api/admin/products");
-      expect(posts).toHaveLength(1);
-      expect(posts[0].body.slug).toBe("yeni-deneme-urun");
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(1);
+      expect(
+        patches[0].products.some((p) => p.slug === "yeni-deneme-urun")
+      ).toBe(true);
     });
     await waitFor(() =>
       expect(screen.getByTestId("location-path")).toHaveTextContent(
-        "/admin/urunler/999"
+        "/admin/urunler/104"
       )
     );
     expect(screen.getByTestId("admin-product-toast")).toHaveTextContent(
@@ -399,13 +399,10 @@ describe("admin product editor page", () => {
     );
     fireEvent.click(screen.getByTestId("admin-product-save"));
     await waitFor(() => {
-      const puts = parsedCalls(fetchMock, "PUT", "/api/admin/products/");
-      expect(puts).toHaveLength(1);
-      expect(puts[0].url).toBe("http://localhost:4173/api/admin/products/999");
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(2);
+      expect(patches[1].products.filter((p) => p.id === 104)).toHaveLength(1);
     });
-    expect(parsedCalls(fetchMock, "POST", "/api/admin/products")).toHaveLength(
-      1
-    );
   });
 
   it("generates exactly 2 variant rows from Siyah, Beyaz and Orta (M)", async () => {
@@ -424,7 +421,7 @@ describe("admin product editor page", () => {
 
   it("shows the save error on the page and shows Ürün bulunamadı for a missing id", async () => {
     mockCatalog(createSampleCatalog(), async (url, options, method) => {
-      if (method === "POST") return fail("Ürün kaydedilemedi.");
+      if (method === "PATCH") return fail("Ürün kaydedilemedi.");
       return null;
     });
     const first = renderEditor("/admin/urunler/yeni");

@@ -1,8 +1,28 @@
 import { useState } from "react";
-import { adminFetch } from "@/admin/api";
-import { ADMIN_LOGIN_PATH } from "@/api/endpoints.js";
+import { signInWithEmailAndPassword } from "firebase/auth";
+import { auth } from "@/lib/firebase";
+
+function formatAuthError(err) {
+  const code = err?.code || "";
+  if (
+    code === "auth/invalid-credential" ||
+    code === "auth/wrong-password" ||
+    code === "auth/user-not-found" ||
+    code === "auth/invalid-email"
+  ) {
+    return "E-posta veya parola hatalı.";
+  }
+  if (code === "auth/too-many-requests") {
+    return "Çok fazla deneme yapıldı. Lütfen daha sonra tekrar deneyin.";
+  }
+  return err?.message || "Giriş yapılamadı.";
+}
 
 export default function AdminLoginPage({ onSuccess }) {
+  const configuredEmail = (
+    import.meta.env.VITE_FIREBASE_ADMIN_EMAIL || ""
+  ).trim();
+  const [email, setEmail] = useState(configuredEmail);
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
@@ -12,13 +32,14 @@ export default function AdminLoginPage({ onSuccess }) {
     setPending(true);
     setError("");
     try {
-      await adminFetch(ADMIN_LOGIN_PATH, {
-        method: "POST",
-        body: { password },
-      });
+      if (!auth) {
+        throw new Error("Firebase kimlik doğrulama yapılandırılmamış.");
+      }
+      const loginEmail = (configuredEmail || email).trim();
+      await signInWithEmailAndPassword(auth, loginEmail, password);
       onSuccess?.();
     } catch (err) {
-      setError(err.message || "Giriş yapılamadı.");
+      setError(formatAuthError(err));
     } finally {
       setPending(false);
     }
@@ -33,9 +54,25 @@ export default function AdminLoginPage({ onSuccess }) {
       >
         <h1 className="text-xl font-bold text-stone-900">Yönetim girişi</h1>
         <p className="mt-2 text-sm text-stone-600">
-          Katalog verilerini düzenlemek için parolanızı girin.
+          {configuredEmail
+            ? "Katalog verilerini düzenlemek için parolanızı girin."
+            : "Katalog verilerini düzenlemek için yönetici hesabınızla giriş yapın."}
         </p>
-        <label className="mt-5 block text-sm font-medium text-stone-800">
+        {!configuredEmail ? (
+          <label className="mt-5 block text-sm font-medium text-stone-800">
+            E-posta
+            <input
+              type="email"
+              data-testid="admin-email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              className="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
+              autoComplete="username"
+              required
+            />
+          </label>
+        ) : null}
+        <label className="mt-4 block text-sm font-medium text-stone-800">
           Parola
           <input
             type="password"
@@ -44,6 +81,7 @@ export default function AdminLoginPage({ onSuccess }) {
             onChange={(event) => setPassword(event.target.value)}
             className="mt-1 w-full rounded-md border border-stone-300 px-3 py-2 text-sm"
             autoComplete="current-password"
+            required
           />
         </label>
         {error ? (

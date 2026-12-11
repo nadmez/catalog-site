@@ -8,6 +8,13 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/firebase", () => ({
+  auth: { currentUser: { getIdToken: async () => "test-token" } },
+  RTDB_URL: "https://test-rtdb.example",
+  getRtdbUrl: () => "https://test-rtdb.example",
+}));
+
 import AdminAttributesPage from "@/pages/admin/AdminAttributesPage";
 import AdminCategoriesPage from "@/pages/admin/AdminCategoriesPage";
 import { createSampleCatalog } from "@/data/sample-catalog";
@@ -45,16 +52,10 @@ function renderPage(ui) {
     </QueryClientProvider>
   );
 }
-function parsedCalls(fetchMock, method, urlPart) {
+function patchCatalogs(fetchMock) {
   return fetchMock.mock.calls
-    .filter(
-      ([url, opts]) =>
-        String(url).includes(urlPart) && (opts?.method || "GET") === method
-    )
-    .map(([url, opts]) => ({
-      url: String(url),
-      body: opts?.body ? JSON.parse(opts.body) : undefined,
-    }));
+    .filter(([, opts]) => opts?.method === "PATCH")
+    .map(([, opts]) => JSON.parse(opts.body).catalog);
 }
 
 function categoryRow(name) {
@@ -243,10 +244,12 @@ describe("admin categories modal", () => {
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Kaydet" }));
     await waitFor(() => {
-      const posts = parsedCalls(fetchMock, "POST", "/api/admin/categories");
-      expect(posts).toHaveLength(1);
-      expect(posts[0].url).toBe("http://localhost:4173/api/admin/categories");
-      expect(posts[0].body).toEqual({
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(1);
+      const created = patches[0].categories.find(
+        (c) => c.slug === "deneme-kategori"
+      );
+      expect(created).toMatchObject({
         name: "Deneme Kategori",
         slug: "deneme-kategori",
         parentId: 1,
@@ -270,10 +273,10 @@ describe("admin categories modal", () => {
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Kaydet" }));
     await waitFor(() => {
-      const puts = parsedCalls(fetchMock, "PUT", "/api/admin/categories/");
-      expect(puts).toHaveLength(1);
-      expect(puts[0].url).toBe("http://localhost:4173/api/admin/categories/2");
-      expect(puts[0].body).toEqual({
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(1);
+      const updated = patches[0].categories.find((c) => c.id === 2);
+      expect(updated).toMatchObject({
         name: "Klasik Seri",
         slug: "klasik-seri",
         parentId: 1,
@@ -293,10 +296,13 @@ describe("admin categories modal", () => {
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Kaydet" }));
     await waitFor(() => {
-      const posts = parsedCalls(fetchMock, "POST", "/api/admin/categories");
-      expect(posts).toHaveLength(1);
-      expect(posts[0].body.parentId).toBeNull();
-      expect(posts[0].body.slug).toBe("ust-olmayan");
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(1);
+      const created = patches[0].categories.find(
+        (c) => c.slug === "ust-olmayan"
+      );
+      expect(created.parentId).toBeNull();
+      expect(created.slug).toBe("ust-olmayan");
     });
   });
 
@@ -308,25 +314,21 @@ describe("admin categories modal", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Sil" })[0]);
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent("Örnek Koleksiyon");
-    expect(
-      parsedCalls(fetchMock, "DELETE", "/api/admin/categories")
-    ).toHaveLength(0);
+    expect(patchCatalogs(fetchMock)).toHaveLength(0);
     fireEvent.click(within(dialog).getByRole("button", { name: "Vazgeç" }));
     await waitFor(() =>
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
     );
-    expect(
-      parsedCalls(fetchMock, "DELETE", "/api/admin/categories")
-    ).toHaveLength(0);
+    expect(patchCatalogs(fetchMock)).toHaveLength(0);
     expect(confirmSpy).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getAllByRole("button", { name: "Sil" })[0]);
     const dialog2 = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog2).getByRole("button", { name: "Sil" }));
     await waitFor(() => {
-      const dels = parsedCalls(fetchMock, "DELETE", "/api/admin/categories");
-      expect(dels).toHaveLength(1);
-      expect(dels[0].url).toBe("http://localhost:4173/api/admin/categories/1");
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(1);
+      expect(patches[0].categories.some((c) => c.id === 1)).toBe(false);
     });
     expect(confirmSpy).not.toHaveBeenCalled();
   });
@@ -349,17 +351,12 @@ describe("admin categories modal", () => {
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
     );
-    expect(
-      parsedCalls(fetchMock, "POST", "/api/admin/categories")
-    ).toHaveLength(0);
-    expect(parsedCalls(fetchMock, "PUT", "/api/admin/categories")).toHaveLength(
-      0
-    );
+    expect(patchCatalogs(fetchMock)).toHaveLength(0);
   });
 
   it("keeps the dialog open and shows the error inside it when save fails", async () => {
     mockCatalog(createSampleCatalog(), async (url, options, method) => {
-      if (method === "POST") return fail("Kategori kaydedilemedi.");
+      if (method === "PATCH") return fail("Kategori kaydedilemedi.");
       return null;
     });
     renderPage(<AdminCategoriesPage />);

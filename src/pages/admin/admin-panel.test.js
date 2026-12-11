@@ -8,6 +8,22 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+const { signInWithEmailAndPasswordMock } = vi.hoisted(() => ({
+  signInWithEmailAndPasswordMock: vi.fn(),
+}));
+
+vi.mock("firebase/auth", () => ({
+  signInWithEmailAndPassword: (...args) =>
+    signInWithEmailAndPasswordMock(...args),
+}));
+
+vi.mock("@/lib/firebase", () => ({
+  auth: { currentUser: { getIdToken: async () => "test-token" } },
+  RTDB_URL: "https://test-rtdb.example",
+  getRtdbUrl: () => "https://test-rtdb.example",
+}));
+
 import { generateVariantRows } from "@/admin/variants";
 import AdminLayout from "@/components/admin/AdminLayout";
 import AdminDashboardPage from "@/pages/admin/AdminDashboardPage";
@@ -25,12 +41,18 @@ function fail(message, status = 400) {
   };
 }
 
+function patchCatalogs(fetchMock) {
+  return fetchMock.mock.calls
+    .filter(([, opts]) => opts?.method === "PATCH")
+    .map(([, opts]) => JSON.parse(opts.body).catalog);
+}
+
 function mockCatalog(catalog, handler) {
   return vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (url, options = {}) => {
       const method = options.method || "GET";
-      if (method === "GET" && String(url).includes("/api/admin/catalog")) {
+      if (method === "GET" && String(url).includes("/catalog.json")) {
         return ok(catalog);
       }
       if (handler) {
@@ -70,7 +92,9 @@ function renderDashboard() {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
+  signInWithEmailAndPasswordMock.mockReset();
 });
 
 describe("admin login", () => {
@@ -87,11 +111,10 @@ describe("admin login", () => {
   });
 
   it("shows a Turkish login error when the password is rejected", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue({
-      ok: false,
-      status: 401,
-      text: async () => JSON.stringify({ error: "Parola hatalı." }),
-    });
+    vi.stubEnv("VITE_FIREBASE_ADMIN_EMAIL", "nadmez@gmail.com");
+    const err = new Error("Invalid credential");
+    err.code = "auth/invalid-credential";
+    signInWithEmailAndPasswordMock.mockRejectedValue(err);
     const onSuccess = vi.fn();
     renderPage(<AdminLoginPage onSuccess={onSuccess} />);
     fireEvent.change(screen.getByTestId("admin-password"), {
@@ -99,7 +122,7 @@ describe("admin login", () => {
     });
     fireEvent.click(screen.getByTestId("admin-login-submit"));
     expect(await screen.findByTestId("admin-login-error")).toHaveTextContent(
-      "Parola hatalı."
+      "E-posta veya parola hatalı."
     );
     expect(onSuccess).not.toHaveBeenCalled();
   });
@@ -255,13 +278,9 @@ describe("admin dashboard", () => {
     fireEvent.click(screen.getByTestId("admin-load-sample"));
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        "http://localhost:4173/api/admin/reset",
-        expect.objectContaining({
-          method: "POST",
-          body: JSON.stringify({ mode: "sample" }),
-        })
-      );
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(1);
+      expect(patches[0].products.length).toBeGreaterThan(0);
     });
     expect(
       await screen.findByTestId("admin-dashboard-message")
@@ -282,13 +301,9 @@ describe("admin dashboard", () => {
       target: { files: [file] },
     });
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        "http://localhost:4173/api/admin/catalog",
-        expect.objectContaining({
-          method: "PUT",
-          body: JSON.stringify(imported),
-        })
-      );
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(1);
+      expect(patches[0].products).toEqual([]);
     });
     expect(
       await screen.findByTestId("admin-dashboard-message")
@@ -311,11 +326,8 @@ describe("admin dashboard", () => {
         screen.getByTestId("admin-dashboard-message").textContent.trim()
       ).not.toBe("");
     });
-    const putCalls = fetchMock.mock.calls.filter(
-      ([url, opts]) =>
-        String(url).includes("/api/admin/catalog") && opts?.method === "PUT"
-    );
-    expect(putCalls).toHaveLength(0);
+    const patchCalls = patchCatalogs(fetchMock);
+    expect(patchCalls).toHaveLength(0);
   });
 
   it("confirms reset via alertdialog: no POST before confirm, Vazgeç cancels, Sıfırla resets", async () => {
@@ -335,35 +347,23 @@ describe("admin dashboard", () => {
       within(dialog).getByRole("button", { name: "Vazgeç" })
     ).toBeInTheDocument();
     expect(confirmSpy).not.toHaveBeenCalled();
-    expect(
-      fetchMock.mock.calls.filter(
-        ([url, opts]) =>
-          String(url).includes("/api/admin/reset") && opts?.method === "POST"
-      )
-    ).toHaveLength(0);
+    expect(patchCatalogs(fetchMock)).toHaveLength(0);
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Vazgeç" }));
     await waitFor(() => {
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     });
-    expect(
-      fetchMock.mock.calls.filter(([url]) =>
-        String(url).includes("/api/admin/reset")
-      )
-    ).toHaveLength(0);
+    expect(patchCatalogs(fetchMock)).toHaveLength(0);
     expect(confirmSpy).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId("admin-reset-empty"));
     const dialog2 = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog2).getByRole("button", { name: "Sıfırla" }));
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        "http://localhost:4173/api/admin/reset",
-        expect.objectContaining({
-          method: "POST",
-          body: JSON.stringify({ mode: "empty" }),
-        })
-      );
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(1);
+      expect(patches[0].products).toEqual([]);
+      expect(patches[0].categories).toEqual([]);
     });
     expect(
       await screen.findByTestId("admin-dashboard-message")
@@ -373,8 +373,8 @@ describe("admin dashboard", () => {
 
   it("shows the utility error in the dashboard message when a request fails", async () => {
     const catalog = createSampleCatalog();
-    mockCatalog(catalog, async (url, options, method) => {
-      if (String(url).includes("/api/admin/reset") && method === "POST") {
+    mockCatalog(catalog, async (_url, _options, method) => {
+      if (method === "PATCH") {
         return fail("Sıfırlama başarısız.");
       }
       return null;

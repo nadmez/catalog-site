@@ -6,8 +6,8 @@ import {
   useMemo,
   useState,
 } from "react";
-import { adminFetch } from "@/admin/api";
-import { ADMIN_LOGOUT_PATH, ADMIN_SESSION_PATH } from "@/api/endpoints.js";
+import { onAuthStateChanged, signOut } from "firebase/auth";
+import { auth } from "@/lib/firebase";
 import AdminLoginPage from "@/pages/admin/AdminLoginPage";
 
 const AdminAuthContext = createContext({
@@ -19,24 +19,25 @@ export function useAdminAuth() {
 }
 
 export default function AdminAuthGate({ children }) {
-  const [status, setStatus] = useState("loading");
+  const [status, setStatus] = useState(auth ? "loading" : "out");
 
   useEffect(() => {
-    let active = true;
-    adminFetch(ADMIN_SESSION_PATH)
-      .then((data) => {
-        if (active) setStatus(data?.authenticated ? "in" : "out");
-      })
-      .catch(() => {
-        if (active) setStatus("out");
-      });
+    if (!auth) {
+      setStatus("out");
+      return undefined;
+    }
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setStatus(user ? "in" : "out");
+    });
     return () => {
-      active = false;
+      unsubscribe();
     };
   }, []);
 
   const logout = useCallback(async () => {
-    await adminFetch(ADMIN_LOGOUT_PATH, { method: "POST", body: {} });
+    if (auth) {
+      await signOut(auth);
+    }
     setStatus("out");
   }, []);
   const authValue = useMemo(() => ({ logout }), [logout]);

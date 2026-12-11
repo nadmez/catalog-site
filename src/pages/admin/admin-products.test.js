@@ -8,6 +8,13 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/firebase", () => ({
+  auth: { currentUser: { getIdToken: async () => "test-token" } },
+  RTDB_URL: "https://test-rtdb.example",
+  getRtdbUrl: () => "https://test-rtdb.example",
+}));
+
 import AdminProductsPage from "@/pages/admin/AdminProductsPage";
 import { createSampleCatalog } from "@/data/sample-catalog";
 
@@ -51,16 +58,10 @@ function renderPage(ui) {
     </QueryClientProvider>
   );
 }
-function parsedCalls(fetchMock, method, urlPart) {
+function patchCatalogs(fetchMock) {
   return fetchMock.mock.calls
-    .filter(
-      ([url, opts]) =>
-        String(url).includes(urlPart) && (opts?.method || "GET") === method
-    )
-    .map(([url, opts]) => ({
-      url: String(url),
-      body: opts?.body ? JSON.parse(opts.body) : undefined,
-    }));
+    .filter(([, opts]) => opts?.method === "PATCH")
+    .map(([, opts]) => JSON.parse(opts.body).catalog);
 }
 function rows() {
   return screen.queryAllByTestId(/^admin-product-row-/);
@@ -225,17 +226,7 @@ describe("admin products page", () => {
 
   it("duplicates with kopya/-kopya/-KOPYA payload and navigates to the created product page", async () => {
     const catalog = createSampleCatalog();
-    const fetchMock = mockCatalog(catalog, async (url, options, method) => {
-      if (
-        method === "POST" &&
-        url === "http://localhost:4173/api/admin/products"
-      ) {
-        const body = JSON.parse(options.body);
-        catalog.products = [...catalog.products, { ...body, id: 999 }];
-        return ok(catalog);
-      }
-      return null;
-    });
+    const fetchMock = mockCatalog(catalog);
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
     renderPage(<AdminProductsPage />);
     const row = await screen.findByTestId(
@@ -243,16 +234,19 @@ describe("admin products page", () => {
     );
     fireEvent.click(within(row).getByRole("button", { name: "Çoğalt" }));
     await waitFor(() => {
-      const posts = parsedCalls(fetchMock, "POST", "/api/admin/products");
-      expect(posts).toHaveLength(1);
-      expect(posts[0].body.name).toBe("Klasik Tasarım Ürün 01 kopya");
-      expect(posts[0].body.slug).toBe("klasik-tasarim-urun-01-kopya");
-      expect(posts[0].body.sku).toBe("ORN-001-KOPYA");
-      expect(posts[0].body).not.toHaveProperty("id");
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(1);
+      const created = patches[0].products.find(
+        (p) => p.slug === "klasik-tasarim-urun-01-kopya"
+      );
+      expect(created).toBeDefined();
+      expect(created.name).toBe("Klasik Tasarım Ürün 01 kopya");
+      expect(created.sku).toBe("ORN-001-KOPYA");
+      expect(created.id).toBe(104);
     });
     await waitFor(() =>
       expect(screen.getByTestId("location-path")).toHaveTextContent(
-        "/admin/urunler/999"
+        "/admin/urunler/104"
       )
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -261,7 +255,7 @@ describe("admin products page", () => {
 
   it("shows the duplicate error and stays on the list when duplication fails", async () => {
     mockCatalog(createSampleCatalog(), async (url, options, method) => {
-      if (method === "POST") return fail("Kopyalama başarısız.");
+      if (method === "PATCH") return fail("Kopyalama başarısız.");
       return null;
     });
     renderPage(<AdminProductsPage />);
@@ -286,16 +280,12 @@ describe("admin products page", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Sil" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent("Klasik Tasarım Ürün 01");
-    expect(
-      parsedCalls(fetchMock, "DELETE", "/api/admin/products")
-    ).toHaveLength(0);
+    expect(patchCatalogs(fetchMock)).toHaveLength(0);
     fireEvent.click(within(dialog).getByRole("button", { name: "Vazgeç" }));
     await waitFor(() =>
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
     );
-    expect(
-      parsedCalls(fetchMock, "DELETE", "/api/admin/products")
-    ).toHaveLength(0);
+    expect(patchCatalogs(fetchMock)).toHaveLength(0);
     expect(confirmSpy).not.toHaveBeenCalled();
 
     fireEvent.click(
@@ -306,9 +296,9 @@ describe("admin products page", () => {
     const dialog2 = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog2).getByRole("button", { name: "Sil" }));
     await waitFor(() => {
-      const dels = parsedCalls(fetchMock, "DELETE", "/api/admin/products");
-      expect(dels).toHaveLength(1);
-      expect(dels[0].url).toBe("http://localhost:4173/api/admin/products/101");
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(1);
+      expect(patches[0].products.some((p) => p.id === 101)).toBe(false);
     });
     expect(confirmSpy).not.toHaveBeenCalled();
   });

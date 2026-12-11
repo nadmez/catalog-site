@@ -8,6 +8,13 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/firebase", () => ({
+  auth: { currentUser: { getIdToken: async () => "test-token" } },
+  RTDB_URL: "https://test-rtdb.example",
+  getRtdbUrl: () => "https://test-rtdb.example",
+}));
+
 import AdminAttributesPage from "@/pages/admin/AdminAttributesPage";
 import { createSampleCatalog } from "@/data/sample-catalog";
 
@@ -44,16 +51,10 @@ function renderPage(ui) {
     </QueryClientProvider>
   );
 }
-function parsedCalls(fetchMock, method, urlPart) {
+function patchCatalogs(fetchMock) {
   return fetchMock.mock.calls
-    .filter(
-      ([url, opts]) =>
-        String(url).includes(urlPart) && (opts?.method || "GET") === method
-    )
-    .map(([url, opts]) => ({
-      url: String(url),
-      body: opts?.body ? JSON.parse(opts.body) : undefined,
-    }));
+    .filter(([, opts]) => opts?.method === "PATCH")
+    .map(([, opts]) => JSON.parse(opts.body).catalog);
 }
 
 afterEach(() => {
@@ -213,40 +214,18 @@ describe("admin attributes modal", () => {
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Kaydet" }));
     await waitFor(() => {
-      const puts = parsedCalls(fetchMock, "PUT", "/api/admin/attributes/");
-      expect(puts).toHaveLength(1);
-      expect(puts[0].url).toBe(
-        "http://localhost:4173/api/admin/attributes/renk"
-      );
-      expect(puts[0].body).toEqual({
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(1);
+      const renk = patches[0].attributes.find((a) => a.slug === "renk");
+      expect(renk).toEqual({
         name: "Renk",
         slug: "renk",
         terms: [
-          {
-            name: "Siyah",
-            slug: "siyah",
-            previousSlug: "siyah",
-            swatch: "#18181b",
-          },
-          {
-            name: "Beyaz",
-            slug: "beyaz",
-            previousSlug: "beyaz",
-            swatch: "#ffffff",
-          },
-          {
-            name: "Antrasit",
-            slug: "antrasit",
-            previousSlug: "antrasit",
-            swatch: "#4b5563",
-          },
-          { name: "Bej", slug: "bej", previousSlug: "bej", swatch: "#d6c7b2" },
-          {
-            name: "Turuncu",
-            slug: "turuncu",
-            previousSlug: "",
-            swatch: "#f97316",
-          },
+          { name: "Siyah", slug: "siyah", swatch: "#18181b" },
+          { name: "Beyaz", slug: "beyaz", swatch: "#ffffff" },
+          { name: "Antrasit", slug: "antrasit", swatch: "#4b5563" },
+          { name: "Bej", slug: "bej", swatch: "#d6c7b2" },
+          { name: "Turuncu", slug: "turuncu", swatch: "#f97316" },
         ],
       });
     });
@@ -273,15 +252,17 @@ describe("admin attributes modal", () => {
     fireEvent.change(termInputs[1], { target: { value: "   " } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Kaydet" }));
     await waitFor(() => {
-      const posts = parsedCalls(fetchMock, "POST", "/api/admin/attributes");
-      expect(posts).toHaveLength(1);
-      expect(posts[0].url).toBe("http://localhost:4173/api/admin/attributes");
-      expect(posts[0].body).toEqual({
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(1);
+      const created = patches[0].attributes.find(
+        (a) => a.slug === "yeni-nitelik"
+      );
+      expect(created).toEqual({
         name: "Yeni Nitelik",
         slug: "yeni-nitelik",
-        terms: [{ name: "Turuncu", slug: "turuncu", previousSlug: "" }],
+        terms: [{ name: "Turuncu", slug: "turuncu" }],
       });
-      expect(posts[0].body.terms[0]).not.toHaveProperty("swatch");
+      expect(created.terms[0]).not.toHaveProperty("swatch");
     });
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
@@ -297,27 +278,21 @@ describe("admin attributes modal", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Sil" })[0]);
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent("Renk");
-    expect(
-      parsedCalls(fetchMock, "DELETE", "/api/admin/attributes")
-    ).toHaveLength(0);
+    expect(patchCatalogs(fetchMock)).toHaveLength(0);
     fireEvent.click(within(dialog).getByRole("button", { name: "Vazgeç" }));
     await waitFor(() =>
       expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument()
     );
-    expect(
-      parsedCalls(fetchMock, "DELETE", "/api/admin/attributes")
-    ).toHaveLength(0);
+    expect(patchCatalogs(fetchMock)).toHaveLength(0);
     expect(confirmSpy).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getAllByRole("button", { name: "Sil" })[0]);
     const dialog2 = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog2).getByRole("button", { name: "Sil" }));
     await waitFor(() => {
-      const dels = parsedCalls(fetchMock, "DELETE", "/api/admin/attributes");
-      expect(dels).toHaveLength(1);
-      expect(dels[0].url).toBe(
-        "http://localhost:4173/api/admin/attributes/renk"
-      );
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(1);
+      expect(patches[0].attributes.some((a) => a.slug === "renk")).toBe(false);
     });
     expect(confirmSpy).not.toHaveBeenCalled();
   });
@@ -338,17 +313,12 @@ describe("admin attributes modal", () => {
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
     );
-    expect(
-      parsedCalls(fetchMock, "POST", "/api/admin/attributes")
-    ).toHaveLength(0);
-    expect(parsedCalls(fetchMock, "PUT", "/api/admin/attributes")).toHaveLength(
-      0
-    );
+    expect(patchCatalogs(fetchMock)).toHaveLength(0);
   });
 
   it("keeps the dialog open and shows the error inside it when save fails", async () => {
     mockCatalog(createSampleCatalog(), async (url, options, method) => {
-      if (method === "POST") return fail("Nitelik kaydedilemedi.");
+      if (method === "PATCH") return fail("Nitelik kaydedilemedi.");
       return null;
     });
     renderPage(<AdminAttributesPage />);

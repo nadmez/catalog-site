@@ -8,6 +8,13 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/firebase", () => ({
+  auth: { currentUser: { getIdToken: async () => "test-token" } },
+  RTDB_URL: "https://test-rtdb.example",
+  getRtdbUrl: () => "https://test-rtdb.example",
+}));
+
 import AdminLayout from "@/components/admin/AdminLayout";
 import AdminMenuCategoriesPage from "@/pages/admin/AdminMenuCategoriesPage";
 import AdminSettingsPage from "@/pages/admin/AdminSettingsPage";
@@ -16,6 +23,12 @@ import { createSampleCatalog } from "@/data/sample-catalog";
 
 function ok(data) {
   return { ok: true, status: 200, text: async () => JSON.stringify(data) };
+}
+
+function patchCatalogs(fetchMock) {
+  return fetchMock.mock.calls
+    .filter(([, opts]) => opts?.method === "PATCH")
+    .map(([, opts]) => JSON.parse(opts.body).catalog);
 }
 
 function mockCatalog(catalog) {
@@ -104,18 +117,9 @@ describe("site settings page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Ayarları kaydet" }));
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        "http://localhost:4173/api/admin/site-settings",
-        expect.objectContaining({ method: "PUT" })
-      );
+      expect(patchCatalogs(fetchMock)).toHaveLength(1);
     });
-    const body = JSON.parse(
-      fetchMock.mock.calls.find(
-        ([url, opts]) =>
-          String(url) === "http://localhost:4173/api/admin/site-settings" &&
-          opts?.method === "PUT"
-      )[1].body
-    );
+    const body = patchCatalogs(fetchMock)[0].siteSettings;
     expect(body.siteName).toBe("Yeni Katalog");
     expect(body.navCategoryIds).toEqual(catalog.siteSettings.navCategoryIds);
     expect(body.showcaseSections).toEqual(
@@ -164,13 +168,9 @@ describe("menu categories page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Ayarları kaydet" }));
 
     await waitFor(() => {
-      const body = JSON.parse(
-        fetchMock.mock.calls.find(
-          ([url, opts]) =>
-            String(url) === "http://localhost:4173/api/admin/site-settings" &&
-            opts?.method === "PUT"
-        )[1].body
-      );
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(1);
+      const body = patches[0].siteSettings;
       expect(body.navCategoryIds).toEqual([5, 6]);
       expect(body.siteName).toBe(catalog.siteSettings.siteName);
       expect(body.showcaseSections).toEqual(
@@ -212,13 +212,9 @@ describe("showcase page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Ayarları kaydet" }));
 
     await waitFor(() => {
-      const body = JSON.parse(
-        fetchMock.mock.calls.find(
-          ([url, opts]) =>
-            String(url) === "http://localhost:4173/api/admin/site-settings" &&
-            opts?.method === "PUT"
-        )[1].body
-      );
+      const patches = patchCatalogs(fetchMock);
+      expect(patches).toHaveLength(1);
+      const body = patches[0].siteSettings;
       expect(body.showcaseSections[0].title).toBe("Yeni Vitrin");
       expect(body.showcaseSections).toHaveLength(2);
       expect(body.siteName).toBe(catalog.siteSettings.siteName);
